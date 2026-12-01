@@ -35,7 +35,7 @@ beats convenience, every time.
 |---|---|
 | `.github/workflows/build.yml` | On push to `main` (build inputs) or by hand: build, audit, push, digest check, tag and Release |
 | `.github/workflows/detect.yml` | Daily: newer stable Monero tag? Verify it, push branch `monero-vX`, open PR. Never merges |
-| `Dockerfile` | `build` stage (apt from the image's snapshot, clone, verify, depends, compile, strip) + runtime stages `monerod`, `monero-wallet-rpc` |
+| `Dockerfile` | `build` stage on Ubuntu 20.04 (apt, clone, verify, depends, compile, strip) + Debian runtime stages `monerod`, `monero-wallet-rpc` |
 | `verify.sh` | The single verification routine, used by bootstrap, detect and the Docker build |
 | `bootstrap.sh` | One-time: `git init` (SHA-1), add submodule (first dropping any unregistered leftover at `vendor/monero`), pin tag, verify, stage. Uses the owner's own Git identity |
 | `keys/*.asc`, `keys/fingerprints.txt` | Signer keys and the allow-list of primary fingerprints |
@@ -61,14 +61,15 @@ beats convenience, every time.
 4. **Keys.** Never add or change a key or fingerprint unless the owner has
    cross-checked it in two independent sources. Never type a fingerprint from
    memory.
-5. **Base image.** `BASE=debian:trixie-slim`, a floating tag, is the owner's
-   explicit choice (November 2026), made after being told it gives up review
-   of base changes and reproducibility from the tag alone. Keep the
-   mitigations: the workflow resolves the tag to a digest once per run, uses
-   that digest for all three builds and records it in the Release; build-stage
-   apt installs from the snapshot.debian.org archive named in the image's own
-   `debian.sources`. Do not switch to `debian:latest` (the full image; it jumps
-   Debian major versions) or back to a pinned digest without asking.
+5. **Images.** Build stage: `BUILD_BASE=ubuntu:20.04`, the environment of
+   Monero's own Dockerfile and depends CI for v0.18, with the same apt packages
+   as Monero's Dockerfile plus `gnupg`. Runtime: `BASE=debian:trixie-slim`, a
+   floating tag, the owner's explicit choice (November 2026) after being told
+   it gives up review of base changes. The workflow resolves both tags to
+   digests once per run, uses them for all three builds and records them in
+   the Release. Do not switch to `debian:latest` (the full image; it jumps
+   Debian major versions), pin digests, or change the build environment
+   without asking.
 6. **Least privilege.** `permissions: {}` at workflow level; each job asks only
    for what it needs. The token is never in the environment of the build step.
    No `pull_request` or `pull_request_target` triggers. The build job publishes
@@ -76,7 +77,7 @@ beats convenience, every time.
 7. **Shell.** Scripts: bash with `set -euo pipefail`. Workflows:
    `defaults.run.shell: bash` (= `-eo pipefail`). Dockerfile `RUN` is dash
    without pipefail: never pipe into anything whose failure matters.
-8. **Runtime images.** Same pinned Debian slim, one binary each,
+8. **Runtime images.** The resolved Debian slim, one binary each,
    `USER 10001:10001`, no added packages, no wrapper scripts.
 9. **Exposure.** Full RPC 18081 on 127.0.0.1 inside the container, never
    published. Clearnet P2P 18080 bound to 127.0.0.1, never published. Restricted
@@ -111,20 +112,22 @@ beats convenience, every time.
   Without it, 831 absolute paths remained in stripped binaries; with it, 0.
 - The version string needs Git metadata: building from a fresh clone gives
   `v0.18.5.4-release`; without `.git` it would be `-unknown`.
-- Official Debian images (debuerreotype) write, above each `URIs:` line of
-  `/etc/apt/sources.list.d/debian.sources`, a comment with the
-  snapshot.debian.org URL they were made from. The Dockerfile's `sed` turns
-  those comments into the URIs. For trixie-20261123-slim the result is
-  byte-identical to debuerreotype's own `rootfs.debian-sources-snapshot`. The
-  `Signed-By: …debian-archive-keyring.pgp` line is kept, and the build fails if
-  no snapshot URI results or `deb.debian.org` remains. The security archive's
-  Release has a Valid-Until date, hence `Acquire::Check-Valid-Until=false`.
-- Risk accepted by the owner: v0.18's old depends (boost 1.69, ncurses 6.1,
-  libiconv 1.15, eudev 3.2.6, readline 8.0) are tested upstream only with
-  GCC 9 (`ubuntu:20.04` in `.github/workflows/depends.yml`). Trixie has GCC 14,
-  which turns old-C warnings (implicit declarations, incompatible pointers)
-  into errors. If the build fails in `contrib/depends`, propose
-  `debian:bookworm-slim` (GCC 12) to the owner; do not patch dependencies.
+- Why Ubuntu 20.04: the first CI build on Debian trixie failed in depends.
+  boost 1.69's `boost/thread/pthread/thread_data.hpp:60` has
+  `#if PTHREAD_STACK_MIN > 0`, and since glibc 2.34 `PTHREAD_STACK_MIN` is a
+  function call, so the preprocessor fails ("missing binary operator before
+  token '('"). Reproduced locally with the depends recipe and the same error
+  with GCC 13 and GCC 14: it depends on glibc, not the compiler, so Debian 12
+  (glibc 2.36) fails too. v0.18's depends needs glibc ≤ 2.33 and must not be
+  patched; Ubuntu 20.04 has glibc 2.31.
+- Monero `master` (November 2026) builds differently: boost 1.91, a stagex
+  toolchain targeting `x86_64-pc-linux-musl` with `-static-pie` and `FROM
+  scratch`, and depends CI on `ubuntu:22.04`. None of that is in v0.18.5.4 or
+  `release-v0.18` (same commit 85f036b), whose depends has no musl support.
+  When the pinned release's own Dockerfile uses stagex, propose migrating to
+  it. It is the better design: bootstrapped, reproducible, multi-signed
+  toolchain. Do not copy its runtime defaults, which publish the unrestricted
+  RPC on 0.0.0.0.
 - UPnP was removed in v0.18.5.0; `no-igd` is a no-op, kept explicitly.
 - monerod always writes a log file; `log-file=/dev/null` leaves stdout only
   (tested: no file created).

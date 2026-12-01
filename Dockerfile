@@ -2,27 +2,26 @@
 #   docker buildx build --build-arg MONERO_COMMIT=<commit> --target monerod .
 # MONERO_COMMIT comes from the vendor/monero submodule (the only place the
 # version is pinned). Nothing is compiled unless verify.sh accepts the tag.
+# The workflow resolves both image tags below to digests once per run and
+# records them in the Release.
 
-# Official Debian 13 "trixie" slim image. The tag floats by the owner's choice:
-# every build gets the newest one. The workflow resolves it to a digest once per
-# run, uses that digest for all stages and records it in the Release.
-# Debian, not Alpine: Monero's x86_64-linux-gnu target links against glibc and is
-# what upstream builds and tests; Alpine uses musl, which Monero does not target.
+# Build: the environment Monero itself uses for v0.18 (its own Dockerfile and its
+# depends CI): Ubuntu 20.04, glibc 2.31, GCC 9. Newer systems cannot build v0.18's
+# dependencies unpatched: boost 1.69 fails with glibc 2.34 or later, where
+# PTHREAD_STACK_MIN is no longer a constant. Ubuntu 20.04 is out of support, but
+# here it only compiles source that verify.sh has already checked.
+ARG BUILD_BASE=ubuntu:20.04
+# Runtime: official Debian 13 "trixie" slim, the newest one at build time (the
+# owner's choice). Binaries built against glibc 2.31 run on Debian's newer glibc.
+# Debian, not Alpine: Monero's x86_64-linux-gnu target links against glibc;
+# Alpine uses musl, which Monero v0.18 does not target.
 ARG BASE=debian:trixie-slim
 
-FROM ${BASE} AS build
-# Each Debian image names, in comments in its debian.sources, the snapshot.debian.org
-# archive it was made from. Install from that snapshot, so rebuilding from the
-# same base digest installs the exact same compiler and tools and gives
-# bit-for-bit identical binaries. The image's Signed-By key is kept, so apt
-# still checks Debian's signatures. Stops if the file format ever changes.
-RUN sed -i -E -e '/^# http:\/\/snapshot\.debian\.org\//{s/^# //;h;d;}' -e '/^URIs: /{g;s/^/URIs: /;}' \
-      /etc/apt/sources.list.d/debian.sources \
- && grep -q '^URIs: http://snapshot\.debian\.org/' /etc/apt/sources.list.d/debian.sources \
- && ! grep -q 'deb\.debian\.org' /etc/apt/sources.list.d/debian.sources \
- && apt-get -o Acquire::Check-Valid-Until=false update \
+FROM ${BUILD_BASE} AS build
+# Same packages as Monero's own Dockerfile, plus gnupg for verify.sh.
+RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends \
-      automake autotools-dev bsdextrautils build-essential ca-certificates \
+      automake autotools-dev bsdmainutils build-essential ca-certificates ccache \
       cmake curl git gnupg gperf libtool pkg-config \
  && rm -rf /var/lib/apt/lists/*
 
@@ -58,8 +57,8 @@ RUN export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
  && cp bin/monerod bin/monero-wallet-rpc /verify/result /out/ \
  && strip --strip-all /out/monerod /out/monero-wallet-rpc
 
-# Runtime images: the same Debian image (same digest) as the build stage, one
-# binary each, unprivileged user.
+# Runtime images: Debian (same digest for both), one binary each,
+# unprivileged user.
 # UID/GID 10001 has no entry in /etc/passwd and owns nothing in the image.
 FROM ${BASE} AS monerod
 COPY --from=build /out/monerod /usr/local/bin/

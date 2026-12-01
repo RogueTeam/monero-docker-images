@@ -67,13 +67,20 @@ jobs:
         if: steps.check.outputs.skip != 'true'
         run: |
           commit=$(git rev-parse HEAD:vendor/monero)   # the submodule pin
-          # Resolve the floating base tag once, so every stage uses the same image.
-          digest=$(docker buildx imagetools inspect debian:trixie-slim --format '{{json .Manifest}}' | jq -r .digest)
-          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::cannot resolve debian:trixie-slim"; exit 1; }
-          base="debian:trixie-slim@$digest"
+          # Resolve each image tag to a digest once, so all three builds use the
+          # same images, and record them.
+          resolve() {
+            local d
+            d=$(docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -r .digest)
+            [[ $d =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::cannot resolve $1" >&2; return 1; }
+            echo "$1@$d"
+          }
+          build_base=$(resolve ubuntu:20.04)
+          base=$(resolve debian:trixie-slim)
           for target in build monerod monero-wallet-rpc; do
             docker buildx build --provenance=false --sbom=false \
-              --build-arg BASE="$base" --build-arg MONERO_COMMIT="$commit" \
+              --build-arg BUILD_BASE="$build_base" --build-arg BASE="$base" \
+              --build-arg MONERO_COMMIT="$commit" \
               --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               --target "$target" --tag "local/$target" --load .
           done
@@ -85,6 +92,7 @@ jobs:
             echo "::error::verification result does not match the pinned commit"; exit 1
           fi
           {
+            echo "BUILD_BASE=$build_base"
             echo "BASE=$base"
             echo "MONERO_TAG=$tag"
             echo "MONERO_COMMIT=$commit"
@@ -146,7 +154,8 @@ jobs:
             echo "- Tag signature: verified; signer \`$SIGNER\` is pinned in keys/fingerprints.txt"
             echo "- Monero release notes: https://github.com/monero-project/monero/releases/tag/$MONERO_TAG"
             echo "- Binary audit: clean"
-            echo "- Base image (build and runtime): \`$BASE\`"
+            echo "- Build image: \`$BUILD_BASE\`"
+            echo "- Runtime image: \`$BASE\`"
             echo
             echo "SHA-256 of the binaries:"
             echo '```'; cat out/SHA256SUMS; echo '```'

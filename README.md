@@ -27,10 +27,9 @@ How trust flows, from source to running container:
    Nothing is compiled otherwise.
 3. Monero's `contrib/depends` downloads every dependency and checks its SHA-256
    against hashes in the signed source tree. A mismatch stops the build.
-4. The compiler and tools come from the newest official Debian 13 slim image
-   (its digest is recorded in the Release) and from the Debian snapshot
-   archive that image was made from. Rebuilding with that recorded digest gives
-   the same binaries.
+4. The compiler and tools come from Ubuntu 20.04, the environment Monero
+   itself uses to build v0.18. The runtime images are the newest Debian 13
+   slim. Each Release records the digests of both images.
 5. The workflow scans the binaries for anything identifying the build machine,
    pushes the images, asks the registry for their digests, and checks that the
    binaries in the image each digest names are byte-identical to the audited
@@ -68,27 +67,28 @@ How trust flows, from source to running container:
   to check the tag signature and so that the binaries report `-release`
   instead of `-unknown`. That also makes the build self-contained: anyone can
   reproduce it with one `docker buildx build` command.
-- **Debian, not Alpine.** Monero's `x86_64-linux-gnu` target links against
-  glibc and is what the Monero project builds and tests. Alpine uses musl,
-  which Monero does not target.
-- **Newest Debian 13 (trixie) image, by your choice.** Each build takes the
-  current `debian:trixie-slim`, so runtime images get Debian's latest fixes.
-  The cost: a base image change is never reviewed before it is used, and only
-  the digest recorded in each Release makes that build reproducible. Also,
-  Monero's v0.18 dependencies (boost 1.69, ncurses 6.1, libiconv 1.15, …) are
-  tested upstream only with GCC 9. Trixie ships GCC 14, so the first build on
-  GitHub is the real test. If it fails while building `contrib/depends`, the
-  fallback is `debian:bookworm-slim` (GCC 12).
+- **Built in Ubuntu 20.04, like Monero itself.** Monero's own Dockerfile and
+  its CI build v0.18 in `ubuntu:20.04` (glibc 2.31, GCC 9). Newer systems
+  cannot build v0.18's dependencies without patches: boost 1.69 does not
+  compile with glibc 2.34 or later, which broke the first build on Debian 13.
+  Ubuntu 20.04 no longer gets security updates, but here it only compiles
+  source that has already been verified, and it never runs on your server.
+- **Runs on the newest Debian 13 (trixie), by your choice.** Each build takes
+  the current `debian:trixie-slim` for the runtime images, so they get Debian's
+  latest fixes. The cost: a base image change is never reviewed before it is
+  used; the digest recorded in each Release is how you trace it. Debian, not
+  Alpine: Monero's `x86_64-linux-gnu` target links against glibc, and Alpine
+  uses musl, which Monero v0.18 does not target.
 - **Same steps as Monero's `make depends target=x86_64-linux-gnu`**, copied
   from its Makefile, but compiling only the two programs that are shipped, and
   without Trezor hardware-wallet support, which a server bot does not use.
 - **No Guix comparison.** `contrib/guix` only exists on Monero's `master`
   branch. The v0.18 releases are still built with Gitian, so your binaries
   cannot be compared bit for bit with the official ones. The simpler
-  alternative used here: your own build is reproducible from the base digest
-  recorded in its Release, so you, or anyone, can rebuild it and get the same
-  hashes (section 7). When a Monero release ships with Guix, this is worth
-  revisiting.
+  alternative used here: you, or anyone, can rebuild with the image digests
+  recorded in a Release and compare hashes (section 7). They match as long
+  as Ubuntu's archive serves the same packages. When a Monero release ships
+  with Guix, this is worth revisiting.
 - **Versions** look like `v0.18.5.4-1a2b3c4`: the Monero tag followed by the
   first 7 characters of this repository's commit. They are deterministic, need
   no counter, and a commit that already has a release is never built again.
@@ -419,8 +419,9 @@ request, add `keys/<name>.asc` and its fingerprint line to
 **Changing the build** (Dockerfile, keys) works the same way: a pull request,
 then a new Release with the same Monero tag and a new suffix.
 
-**Base image updates.** Every build uses the newest `debian:trixie-slim` and
-records its digest in the Release. Runtime images carry Debian's glibc from
+**Base image updates.** Every build uses the newest `debian:trixie-slim` for
+the runtime images and records its digest in the Release. (The build image,
+`ubuntu:20.04`, no longer changes.) Runtime images carry Debian's glibc from
 that image, so rebuild about once a month, or after a Debian glibc security
 advisory, even if Monero has not changed. A commit that already has a Release
 is not built again, so you need a new commit: on your machine, run
@@ -437,15 +438,16 @@ may not; then restore a backup of `data/` or resync.
 **Reproduce a build** (any machine with Docker):
 
 ```sh
-docker buildx build --build-arg BASE=<base image from the Release> \
+docker buildx build --build-arg BUILD_BASE=<build image from the Release> \
   --build-arg MONERO_COMMIT=<Monero commit from the Release> --target build -t check .
 id=$(docker create check) && docker cp "$id:/out" out && docker rm "$id" && sha256sum out/monerod out/monero-wallet-rpc
 ```
 
 The hashes should equal those in the Release. Use the same commit of this
-repository, and the base image **with its digest** exactly as the Release
-shows it. With the bare `debian:trixie-slim` tag you get a newer image and
-different hashes.
+repository, and the build image **with its digest**, exactly as the Release
+shows it. The compiler comes from Ubuntu's archive at the time you rebuild,
+so a difference is possible if Ubuntu has changed a package since; if the
+hashes differ, compare the compiler versions before suspecting anything else.
 
 **Back up**
 
@@ -481,8 +483,8 @@ different hashes.
   pinned key, carry its own name inside the signed object, point at the pinned
   commit, and Monero's own submodules must match it.
 - Altered dependency downloads: `contrib/depends` checks their hashes.
-- Untraceable toolchain changes: each Release records the base image digest,
-  and apt installs from the snapshot that image names.
+- Untraceable toolchain changes: each Release records the digests of the
+  build and runtime images.
 - Third-party CI code: there is none. Tokens have minimal permissions, and the
   build step has no token.
 - Registry tampering after the push: the digest and binary-hash check, and you
@@ -497,6 +499,9 @@ different hashes.
 - Malicious code in a correctly signed release, or a stolen signing key.
 - A bad Debian base image: by your choice the newest one is used without
   review. You can only trace it afterwards, through the digest in the Release.
+- Flaws in the build image: Ubuntu 20.04 gets no more security updates. It
+  only compiles verified source and never runs on your server, so the risk is
+  a compromised compiler package, which a rebuild elsewhere would expose.
 - GitHub itself (runners, Actions, GHCR, your account). A compromised GitHub
   could build or serve something else. The answers are reproducibility
   (rebuild on your own machine and compare hashes) and deploying only digests
@@ -511,8 +516,8 @@ different hashes.
   further timing and Tor-level limits in `docs/ANONYMITY_NETWORKS.md`.
 
 **What you still trust**: Monero's developers and signers (luigi1111,
-tobtoht); GitHub; Debian (base image and packages, whose signatures apt
-verifies); the upstream projects whose source archives Monero's depends pins by
+tobtoht); GitHub; Ubuntu (build image and compiler packages, whose
+signatures apt verifies); Debian (runtime image); the upstream projects whose source archives Monero's depends pins by
 hash; Docker; Tor; and whoever wrote this repository. That is why it is short
 enough to read in full.
 
@@ -528,7 +533,7 @@ enough to read in full.
       `docker inspect --format '{{.Config.Image}}' $(docker compose ps -q)`
       prints the same references as the Release notes and `.env`.
 - [ ] (Recommended) Hashes reproduced on your own machine with the Release's
-      base digest (section 7).
+      build image digest (section 7).
 - [ ] Sync complete: `docker compose exec monerod monerod status` shows 100%.
 - [ ] Restricted RPC answers through the onion from an authorized device, and
       does not answer from a device without the key.
