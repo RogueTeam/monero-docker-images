@@ -37,7 +37,7 @@ beats convenience, every time.
 | `.github/workflows/detect.yml` | Daily: newer stable Monero tag? Verify it, push branch `monero-vX`, open PR. Never merges |
 | `Dockerfile` | `build` stage (apt from the image's snapshot, clone, verify, depends, compile, strip) + runtime stages `monerod`, `monero-wallet-rpc` |
 | `verify.sh` | The single verification routine, used by bootstrap, detect and the Docker build |
-| `bootstrap.sh` | One-time: `git init`, add submodule, pin tag, verify, stage. Uses the owner's own Git identity |
+| `bootstrap.sh` | One-time: `git init` (SHA-1), add submodule (first dropping any unregistered leftover at `vendor/monero`), pin tag, verify, stage. Uses the owner's own Git identity |
 | `keys/*.asc`, `keys/fingerprints.txt` | Signer keys and the allow-list of primary fingerprints |
 | `config/monerod.conf`, `config/monero-wallet-rpc.conf` | Runtime settings, commented line by line |
 | `monerod.yaml`, `wallet-rpc.yaml`, `compose.yaml` | Node alone, wallet alone, both (`include:` of the other two) |
@@ -159,6 +159,13 @@ beats convenience, every time.
 - The `strings` audit skips hostnames shorter than 6 characters (false
   positives, e.g. `vm`).
 - GHCR makes new packages private by default, even in a public repository.
+- Object format must be SHA-1: GitHub does not support SHA-256 repositories
+  (as of late 2026), and a submodule must use its parent's hash. A Git set up
+  for SHA-256 (`init.defaultObjectFormat`, `GIT_DEFAULT_HASH`, or Git 3.0's
+  default) made `git submodule add` fail with "cannot add a submodule of a
+  different hash algorithm". Every `git init` here passes
+  `--object-format=sha1`, and `bootstrap.sh` refuses an existing non-SHA-1
+  repository (tested with `GIT_DEFAULT_HASH=sha256`).
 - The repository may be private: an anonymous `git fetch` of it fails in
   Actions with "could not read Username". Both checkout steps therefore run
   `gh auth setup-git` with `GH_TOKEN` set on that step only. The helper reads

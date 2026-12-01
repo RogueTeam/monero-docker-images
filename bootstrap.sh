@@ -13,8 +13,20 @@ for cmd in git gpg; do
 done
 cd "$(dirname "$0")"
 
-[ -d .git ] || git init --quiet --initial-branch=main
+# Monero and GitHub use SHA-1 object IDs, and a submodule must use the same hash
+# as its parent, so create SHA-1 whatever Git's default is.
+[ -d .git ] || git init --quiet --initial-branch=main --object-format=sha1
+format=$(git rev-parse --show-object-format)
+[ "$format" = sha1 ] || {
+  echo "this Git repository uses $format; Monero and GitHub need sha1 (see README 2.3)" >&2
+  exit 1
+}
 if ! git config --file .gitmodules submodule.vendor/monero.url >/dev/null 2>&1; then
+  # Not registered yet. Anything already at vendor/monero (an interrupted
+  # attempt, or a Monero clone added by hand) is only a copy of Monero's
+  # repository, so drop it and add the submodule properly.
+  git rm -r -f --cached --quiet --ignore-unmatch vendor/monero
+  rm -rf vendor/monero .git/modules/vendor/monero
   git submodule add --quiet https://github.com/monero-project/monero.git vendor/monero
 fi
 # A submodule clone does not reliably carry every tag, so fetch them explicitly.

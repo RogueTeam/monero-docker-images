@@ -176,7 +176,17 @@ VERIFIED v0.18.5.4 85f036ba7019cd36f08e8a38a27c37ea7b522618 E87BD921CDD885C9D78A
 ```
 
 followed by the next steps. Any `VERIFY FAILED` line means stop. Running
-`bootstrap.sh` again is harmless.
+`bootstrap.sh` again is harmless. Run it as `./bootstrap.sh`, not
+`sh bootstrap.sh`: it needs bash.
+
+If it says `this Git repository uses sha256`: your Git creates SHA-256
+repositories (check with `git config --show-origin --get init.defaultObjectFormat`
+and `echo $GIT_DEFAULT_HASH`). GitHub and Monero only work with SHA-1, a
+submodule must use the same hash as its parent, and a repository cannot be
+converted in place. If the repository already exists on GitHub, clone it again
+(a clone is always SHA-1) and run `bootstrap.sh` in the clone. Otherwise,
+unpack the tarball into a new folder and run it there; it creates the
+repository as SHA-1 whatever your Git's default is.
 
 ### 2.4 Commit and push
 
