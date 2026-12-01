@@ -1,0 +1,3 @@
+[submodule "vendor/monero"]
+	path = vendor/monero
+	url = https://github.com/monero-project/monero.git
