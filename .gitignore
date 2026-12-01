@@ -1,0 +1,4 @@
+# Node and wallet data, and local settings: never committed.
+data/
+wallets/
+.env

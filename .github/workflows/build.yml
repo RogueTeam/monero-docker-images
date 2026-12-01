@@ -1,0 +1,157 @@
+# Verify, build, audit and publish the monerod and monero-wallet-rpc images,
+# then tag this commit and create a GitHub Release.
+# Runs on a GitHub-hosted runner and uses no actions at all (not even GitHub's):
+# every step is plain shell with tools preinstalled on the runner (git, docker,
+# gh, jq).
+name: build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - vendor/monero
+      - Dockerfile
+      - .dockerignore
+      - verify.sh
+      - keys/**
+      - .github/workflows/build.yml
+  workflow_dispatch:
+
+# No permissions by default; the job asks only for what it needs.
+permissions: {}
+
+defaults:
+  run:
+    shell: bash   # = bash -eo pipefail: any failing command fails the step
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # Manual runs can pick any branch; only reviewed code on main is published.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    permissions:
+      contents: write   # create the tag and the Release
+      packages: write   # push the images to ghcr.io
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # gh's credential helper hands git the token only in steps that set
+      # GH_TOKEN, so the build step below still never gets it.
+      - name: Check out this commit (plain git, authenticated, works for private repos)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          git init -q .
+          git fetch -q --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: Skip if this commit already has a release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release list --limit 1000 --json tagName --jq '.[].tagName' | grep -- "-${GITHUB_SHA::7}$"; then
+            echo "::notice::This commit already has a release; nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The Dockerfile runs verify.sh before compiling: a bad tag fails here.
+      # No token is available to this step.
+      - name: Verify the Monero tag, then build
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          commit=$(git rev-parse HEAD:vendor/monero)   # the submodule pin
+          # Resolve the floating base tag once, so every stage uses the same image.
+          digest=$(docker buildx imagetools inspect debian:trixie-slim --format '{{json .Manifest}}' | jq -r .digest)
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::cannot resolve debian:trixie-slim"; exit 1; }
+          base="debian:trixie-slim@$digest"
+          for target in build monerod monero-wallet-rpc; do
+            docker buildx build --provenance=false --sbom=false \
+              --build-arg BASE="$base" --build-arg MONERO_COMMIT="$commit" \
+              --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --target "$target" --tag "local/$target" --load .
+          done
+          id=$(docker create local/build)
+          docker cp "$id:/out" out
+          docker rm "$id" > /dev/null
+          read -r word tag verified signer < out/result
+          if [ "$word" != VERIFIED ] || [ "$verified" != "$commit" ]; then
+            echo "::error::verification result does not match the pinned commit"; exit 1
+          fi
+          {
+            echo "BASE=$base"
+            echo "MONERO_TAG=$tag"
+            echo "MONERO_COMMIT=$commit"
+            echo "SIGNER=$signer"
+            echo "VERSION=$tag-${GITHUB_SHA::7}"
+          } >> "$GITHUB_ENV"
+
+      - name: Audit the binaries for anything that identifies the build machine
+        if: steps.check.outputs.skip != 'true'
+        working-directory: out
+        run: |
+          sha256sum monerod monero-wallet-rpc | tee SHA256SUMS
+          strings -a monerod monero-wallet-rpc > strings.txt
+          read -ra ips <<< "$(hostname -I)"
+          patterns=("$HOME" "$USER" "$GITHUB_WORKSPACE" /root buildkitsandbox "${ips[@]}")
+          host=$(hostname)
+          if [ "${#host}" -ge 6 ]; then patterns+=("$host"); fi   # short names match by chance
+          found=0
+          for p in "${patterns[@]}"; do
+            if grep -qwF -- "$p" strings.txt; then echo "::error::found '$p' in the binaries"; found=1; fi
+          done
+          rm strings.txt
+          if [ "$found" -ne 0 ]; then exit 1; fi
+          echo "Audit clean (${#patterns[@]} patterns)."
+
+      - name: Push the images and check what the registry serves
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"   # registry names must be lowercase
+          for img in monerod monero-wallet-rpc; do
+            ref="$repo/$img:$VERSION"
+            docker tag "local/$img" "$ref"
+            docker push --quiet "$ref"
+            digest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -r .digest)
+            [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $ref"; exit 1; }
+            # Run the image by its registry digest and hash the binary inside it.
+            got=$(docker run --rm --pull always --network none --entrypoint sha256sum \
+                  "$ref@$digest" "/usr/local/bin/$img" | cut -d' ' -f1)
+            want=$(awk -v f="$img" '$2 == f {print $1}' out/SHA256SUMS)
+            if [ "$got" != "$want" ]; then
+              echo "::error::$img in the registry differs from the audited binary"; exit 1
+            fi
+            echo "$ref@$digest" | tee -a out/IMAGES
+          done
+          docker logout ghcr.io
+
+      - name: Tag this commit and create the GitHub Release
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Monero **$MONERO_TAG** built by commit \`$GITHUB_SHA\` of this repository."
+            echo
+            echo "- Monero commit: \`$MONERO_COMMIT\`"
+            echo "- Tag signature: verified; signer \`$SIGNER\` is pinned in keys/fingerprints.txt"
+            echo "- Monero release notes: https://github.com/monero-project/monero/releases/tag/$MONERO_TAG"
+            echo "- Binary audit: clean"
+            echo "- Base image (build and runtime): \`$BASE\`"
+            echo
+            echo "SHA-256 of the binaries:"
+            echo '```'; cat out/SHA256SUMS; echo '```'
+            echo
+            echo "Images (copy these exact references into .env):"
+            echo '```'; cat out/IMAGES; echo '```'
+          } > notes.md
+          gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md

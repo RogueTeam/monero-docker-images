@@ -1,0 +1,76 @@
+# Daily: if Monero has a stable tag newer than the one pinned in vendor/monero,
+# verify its signature and open a pull request that moves the submodule to it.
+# It never merges. GitHub-hosted runner, plain shell, no actions.
+name: detect
+
+on:
+  schedule:
+    - cron: "23 5 * * *"   # every day at 05:23 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash   # = bash -eo pipefail
+
+jobs:
+  detect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write        # push the update branch
+      pull-requests: write   # open the pull request
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      UPSTREAM: https://github.com/monero-project/monero.git
+    steps:
+      - name: Check out main (plain git, authenticated, works for private repos)
+        run: |
+          gh auth setup-git
+          git init -q .
+          git fetch -q --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: Look for a newer stable tag, verify it, open a pull request
+        run: |
+          pinned=$(git rev-parse HEAD:vendor/monero)
+          tags=$(git ls-remote --tags "$UPSTREAM")
+          # Stable tags only: vA.B.C.D (no -rc, no beta).
+          latest=$(awk '{print $2}' <<< "$tags" | grep -E '^refs/tags/v[0-9]+(\.[0-9]+){3}$' \
+                   | sed 's#^refs/tags/##' | sort -V | tail -n1)
+          current=$(awk -v c="$pinned" '$1 == c {print $2}' <<< "$tags" \
+                    | { grep -E '^refs/tags/v[0-9]+(\.[0-9]+){3}\^\{\}$' || true; } \
+                    | sed 's#^refs/tags/##; s#\^{}$##' | sort -V | tail -n1)
+          echo "Pinned: ${current:-untagged} ($pinned). Latest stable: $latest."
+          newest=$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n1)
+          if [ "$latest" = "$current" ] || [ "$newest" != "$latest" ]; then
+            echo "Nothing to do."; exit 0
+          fi
+          branch="monero-$latest"
+          if git ls-remote --exit-code --heads "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$branch" > /dev/null; then
+            echo "Branch $branch already exists: the pull request is already open."; exit 0
+          fi
+
+          git submodule --quiet update --init vendor/monero
+          git -C vendor/monero fetch --quiet --tags --force origin
+          git -C vendor/monero checkout --quiet --detach "refs/tags/$latest"
+          result=$(./verify.sh vendor/monero)   # unsigned or unknown signer: the run fails here
+          read -r _ _ commit signer <<< "$result"
+
+          git add vendor/monero
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -m "Update Monero to $latest" -m "Monero commit: $commit"
+          git push --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "HEAD:refs/heads/$branch"
+          gh pr create --base main --head "$branch" --title "Update Monero to $latest" --body "$(cat <<EOF
+          Monero **$latest** is available: https://github.com/monero-project/monero/releases/tag/$latest
+
+          - Monero commit: \`$commit\`
+          - Tag signature: verified by verify.sh; signer \`$signer\` is pinned
+          - Currently pinned: ${current:-untagged} (\`$pinned\`)
+
+          Read the release notes. Merging this pull request starts the build; nothing is merged automatically.
+          EOF
+          )"

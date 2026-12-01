@@ -1,0 +1,10 @@
+# Primary-key fingerprints allowed to sign Monero release tags.
+# verify.sh accepts a tag only if it was signed by one of these keys.
+# A "Good signature" from any other key is rejected.
+#
+# Before trusting this file, cross-check each fingerprint yourself in at least
+# two independent sources (see README, "Cross-check the signing keys").
+#
+# fingerprint                              signer     signed tags
+8777AB8F778EE89487A2F8E7F4ACA0183641E010 # luigi1111  v0.18.4.0 to v0.18.5.3
+E87BD921CDD885C9D78A38C5E45B10DD027D2472 # tobtoht    v0.18.5.4

@@ -1,0 +1,31 @@
+# monero-wallet-rpc alone:        docker compose -f wallet-rpc.yaml up -d
+# Node + wallet (compose.yaml):   docker compose up -d
+# Reads WALLET_RPC_IMAGE from .env (see README, "Deploy the node").
+# Alone, it needs daemon-address (and proxy, for an onion) set in
+# config/monero-wallet-rpc.conf.
+services:
+  monero-wallet-rpc:
+    image: ${WALLET_RPC_IMAGE:?set WALLET_RPC_IMAGE in .env}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      # Wallet files and the generated RPC login. Back this up.
+      - ./wallets:/wallets
+      - ./config/monero-wallet-rpc.conf:/etc/monero/monero-wallet-rpc.conf:ro
+    ports:
+      # For the bot on this same server only.
+      - 127.0.0.1:18088:18088
+    # On SIGTERM the open wallet is saved before exiting.
+    stop_grace_period: 2m
+    healthcheck:
+      # The RPC needs a login, so only check that the port accepts connections.
+      test: [CMD, bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/18088']
+      interval: 1m
+      timeout: 15s
+      start_period: 1m
+      retries: 3
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}

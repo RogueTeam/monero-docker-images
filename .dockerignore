@@ -1,0 +1,6 @@
+# Allow-list: the build gets only these files. .git, data/, wallets/, .env,
+# config/ and anything else (including stray credentials) never reach it.
+*
+!Dockerfile
+!verify.sh
+!keys

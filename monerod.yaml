@@ -1,0 +1,36 @@
+# monerod alone:                 docker compose -f monerod.yaml up -d
+# Node + wallet (compose.yaml):   docker compose up -d
+# Reads MONEROD_IMAGE and BIND_IP from .env (see README, "Deploy the node").
+services:
+  monerod:
+    image: ${MONEROD_IMAGE:?set MONEROD_IMAGE in .env}
+    restart: unless-stopped
+    # Root filesystem read-only; the process can write only to ./data.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./data:/data
+      - ./config/monerod.conf:/etc/monero/monerod.conf:ro
+    ports:
+      # Only what the Tor host must reach: 18089 = restricted RPC (onion
+      # service #2), 18083 = P2P over Tor (onion service #1). Clearnet P2P (18080)
+      # and full RPC (18081) are never published.
+      # BIND_IP = this server's address on the private link to the Tor host.
+      # Default 127.0.0.1: reachable from this server only. Never use 0.0.0.0.
+      - ${BIND_IP:-127.0.0.1}:18089:18089
+      - ${BIND_IP:-127.0.0.1}:18083:18083
+    # On SIGTERM monerod closes its database cleanly; give it time to do so.
+    stop_grace_period: 5m
+    healthcheck:
+      # Asks the restricted RPC for the chain height using bash only (the image
+      # has no curl). Healthy = the RPC answers, not that sync is complete.
+      test: [CMD, bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/18089 && printf "GET /get_height HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3 && grep -q "\"status\": \"OK\"" <&3']
+      interval: 1m
+      timeout: 15s
+      start_period: 10m
+      retries: 3
+    logging:
+      # monerod logs to stdout only; Docker keeps at most 3 x 10 MB.
+      driver: local
+      options: {max-size: 10m, max-file: "3"}

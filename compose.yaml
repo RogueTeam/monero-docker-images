@@ -1,0 +1,6 @@
+# Node and wallet on the same server: docker compose up -d
+# Both services share this project's network, so monero-wallet-rpc reaches the
+# node at monerod:18089 (as set in config/monero-wallet-rpc.conf).
+include:
+  - monerod.yaml
+  - wallet-rpc.yaml
